@@ -1,6 +1,6 @@
 # URL Shortener
 
-Live demo: https://url-shortener-siddanth.vercel.app
+Live demo: https://sniproute.vercel.app
 
 Flask URL shortener with a web UI, short-code generation, redirects, click tracking and stats API. Production storage uses MongoDB Atlas so links persist on serverless hosting; SQLite is only a local fallback.
 
