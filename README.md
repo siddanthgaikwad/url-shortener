@@ -1,33 +1,19 @@
 # URL Shortener
 
-A backend service built using Flask that converts long URLs into short links and tracks usage analytics.
+Live demo: (add after deployment)
 
-## 🚀 Features
-- Short URL generation
-- Redirection system
-- SQLite database storage
-- Click tracking (analytics)
-- Stats API to view usage
+Flask URL shortener with a web UI, short-code generation, redirects, click tracking and stats API. Production storage uses MongoDB Atlas so links persist on serverless hosting; SQLite is only a local fallback.
 
-## 🧠 How it works
-1. User sends a long URL
-2. System generates a unique short code
-3. URL is stored in database
-4. Accessing short link redirects to original URL
-5. Click count is tracked and stored
+## Features
+- Create short URLs from the web UI or `POST /shorten`
+- Redirect via `GET /<short_code>` with click tracking
+- Stats via `GET /stats/<short_code>`
+- Recent links via `GET /api/recent`
+- Health check via `GET /health`
+- Sample seeded links: `/portfolio`, `/github`, `/linkedin`, `/instastay`, `/jharkhand`
 
-## 🔗 APIs
+## Tech Stack
+Python, Flask, MongoDB Atlas, Vercel
 
-### Create Short URL
-POST /shorten
-
-### Redirect
-GET /<short_code>
-
-### Get Stats
-GET /stats/<short_code>
-
-## 🛠 Tech Stack
-- Python
-- Flask
-- SQLite
+## Environment
+`MONGODB_URI`, `MONGODB_DB=url_shortener`
