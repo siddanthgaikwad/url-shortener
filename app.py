@@ -1,24 +1,29 @@
-import os, random, string, sqlite3
+import os, secrets, string, sqlite3, sys
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 from flask import Flask, request, jsonify, redirect, abort
 
 app = Flask(__name__)
+RESERVED_CODES = {"health", "shorten", "stats", "api", "favicon.ico"}
 SEEDS = [
     ("portfolio", "https://siddanthgaikwad.github.io/Personal_portfolio_website/"),
     ("github", "https://github.com/siddanthgaikwad"),
     ("linkedin", "https://www.linkedin.com/in/siddanthgaikwad"),
-    ("instastay", "https://instastay-frontend.vercel.app"),
-    ("jharkhand", "https://jharkhand-tourism-frontend-seven.vercel.app"),
+    ("instastay", "https://stayinsta.vercel.app"),
+    ("jharkhand", "https://jharkhandgo.vercel.app"),
 ]
 
+_mongo_client = None
+
 def _mongo():
+    global _mongo_client
     uri = os.environ.get("MONGODB_URI")
     if not uri:
         return None
-    from pymongo import MongoClient
-    client = MongoClient(uri, serverSelectionTimeoutMS=8000)
-    return client[os.environ.get("MONGODB_DB", "url_shortener")]["urls"]
+    if _mongo_client is None:
+        from pymongo import MongoClient
+        _mongo_client = MongoClient(uri, serverSelectionTimeoutMS=8000)
+    return _mongo_client[os.environ.get("MONGODB_DB", "url_shortener")]["urls"]
 
 def _sqlite():
     path = os.environ.get("SQLITE_PATH", "/tmp/urls.db")
@@ -36,12 +41,14 @@ def _ensure_seeds():
     if col is not None:
         for code, url in SEEDS:
             col.update_one({"short_code": code},
-                {"$setOnInsert": {"short_code": code, "original_url": url,
+                {"$set": {"original_url": url},
+                 "$setOnInsert": {"short_code": code,
                  "click_count": 0, "created_at": now}}, upsert=True)
     else:
         conn = _sqlite()
         for code, url in SEEDS:
-            conn.execute("INSERT OR IGNORE INTO urls(original_url,short_code,click_count,created_at) VALUES(?,?,0,?)", (url, code, now))
+            conn.execute("INSERT INTO urls(original_url,short_code,click_count,created_at) VALUES(?,?,0,?) "
+                         "ON CONFLICT(short_code) DO UPDATE SET original_url=excluded.original_url", (url, code, now))
         conn.commit(); conn.close()
 
 def _find(code):
@@ -83,8 +90,8 @@ def _recent(limit=10):
 
 try:
     _ensure_seeds()
-except Exception:
-    pass
+except Exception as exc:  # keep serving; /health reports storage state
+    print(f"Seed check failed: {exc}", file=sys.stderr)
 
 HTML = """<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content='width=device-width,initial-scale=1'><title>URL Shortener</title>
@@ -97,7 +104,7 @@ a{color:#fdba74}li{margin:8px 0;word-break:break-all}.muted{color:#94a3b8}</styl
 <p id=result></p><h3>Recent links</h3><ul id=recent></ul></div></main>
 <script>
 async function load(){const r=await fetch('/api/recent');const d=await r.json();
-document.getElementById('recent').innerHTML=d.links.map(x=>`<li><a href='/${x.short_code}'>/${x.short_code}</a> → ${x.original_url} <span class=muted>(${x.click_count} clicks)</span></li>`).join('')}
+const ul=document.getElementById('recent');ul.replaceChildren(...d.links.map(x=>{const li=document.createElement('li');const a=document.createElement('a');a.href='/'+encodeURIComponent(x.short_code);a.textContent='/'+x.short_code;const s=document.createElement('span');s.className='muted';s.textContent=` (${x.click_count} clicks)`;li.append(a,document.createTextNode(' → '+x.original_url),s);return li}))}
 async function createLink(){const url=document.getElementById('url').value;
 const r=await fetch('/shorten',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});
 const d=await r.json();document.getElementById('result').innerHTML=r.ok?`Short link: <a href='${d.short_url}'>${d.short_url}</a>`:(d.error||'Failed');load()}
@@ -110,17 +117,28 @@ def home():
 
 @app.route("/health")
 def health():
-    return jsonify({"success": True, "status": "ok", "storage": "mongodb" if os.environ.get("MONGODB_URI") else "sqlite-ephemeral"})
+    storage = "mongodb" if os.environ.get("MONGODB_URI") else "sqlite-ephemeral"
+    try:
+        col = _mongo()
+        if col is not None:
+            col.database.client.admin.command("ping")
+        else:
+            conn = _sqlite(); conn.execute("SELECT 1"); conn.close()
+    except Exception:
+        return jsonify({"success": False, "status": "degraded", "storage": storage}), 503
+    return jsonify({"success": True, "status": "ok", "storage": storage})
 
 @app.route("/shorten", methods=["POST"])
 def shorten_url():
     data = request.get_json(silent=True) or {}
     url = (data.get("url") or "").strip()
     parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return jsonify({"error": "Enter a valid http:// or https:// URL"}), 400
+    if len(url) > 2048 or parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return jsonify({"error": "Enter a valid http:// or https:// URL (max 2048 characters)"}), 400
     for _ in range(20):
-        code = "".join(random.choices(string.ascii_letters + string.digits, k=6))
+        code = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(6))
+        if code.lower() in RESERVED_CODES:
+            continue
         if not _find(code):
             _insert(url, code)
             return jsonify({"short_code": code, "short_url": request.host_url.rstrip("/") + "/" + code, "original_url": url}), 201
@@ -146,6 +164,14 @@ def redirect_url(short_code):
         return jsonify({"error": "URL not found"}), 404
     _click(short_code)
     return redirect(doc["original_url"])
+
+@app.errorhandler(404)
+def not_found(_error):
+    return jsonify({"error": "Not found"}), 404
+
+@app.errorhandler(500)
+def server_error(_error):
+    return jsonify({"error": "Internal server error"}), 500
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
